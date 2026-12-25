@@ -1,5 +1,7 @@
 # BioSeqAnalyzer V2 – DNA & RNA Analyzer
 
+**Course:** SDP 200 (Software Development Project II)
+
 An offline Python desktop application for introductory DNA/RNA analysis, global sequence alignment and a SQLite-backed user/admin workflow. It is an academic tool, not a validated clinical or research pipeline.
 
 ## Setup (Windows, macOS and Linux)
