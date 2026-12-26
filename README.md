@@ -5,17 +5,19 @@
 An offline Python desktop application for introductory DNA/RNA analysis, global sequence alignment and a SQLite-backed user/admin workflow. It is an academic tool, not a validated clinical or research pipeline.
 
 ## Application preview
-Screenshots below are from the running desktop UI with fictional sample records, not mockups.
+Native Linux desktop screenshots below show fictional sample records and demonstration sequences, not mockups. Window appearance may differ slightly on other operating systems.
 
 | Light mode | Dark mode |
 | --- | --- |
-| ![Light admin dashboard](assets/screenshots/admin-dashboard-light.png) | ![Dark admin dashboard](assets/screenshots/admin-dashboard-dark.png) |
-| ![Light login](assets/screenshots/login-light.png) | ![Dark login](assets/screenshots/login-dark.png) |
-| ![Light user workspace](assets/screenshots/user-dashboard-light.png) | ![Dark user workspace](assets/screenshots/user-dashboard-dark.png) |
+| ![Admin dashboard in Light mode](assets/screenshots/current-admin-dashboard-light.png) | ![Admin dashboard in Dark mode](assets/screenshots/current-admin-dashboard-dark.png) |
+| ![Admin sequence analysis with DNA input type selected, Light mode](assets/screenshots/current-admin-analysis-light.png) | ![Admin sequence analysis with DNA input type selected, Dark mode](assets/screenshots/current-admin-analysis-dark.png) |
+| ![User Upload File tab and input type selector, Light mode](assets/screenshots/current-user-upload-light.png) | ![User Upload File tab and input type selector, Dark mode](assets/screenshots/current-user-upload-dark.png) |
 
-| Sequence analysis | Sequence matching |
+| Clean Paste Text tab with RNA selected | RNA sequence analysis result |
 | --- | --- |
-| ![RNA analysis](assets/screenshots/admin-analysis-dark.png) | ![Alignment with differences](assets/screenshots/admin-matching-dark.png) |
+| ![User Paste Text tab and input type selector](assets/screenshots/current-user-paste-rna.png) | ![RNA analysis metrics and nucleotide distribution](assets/screenshots/current-user-rna-result.png) |
+
+The input type selector supports Auto, DNA and RNA. Paste Text and Upload File are separate workspace tabs.
 
 ## Setup (Windows, macOS and Linux)
 1. Install Python 3.10+ with Tk support (on Linux your distribution may require python3-tk). On Windows, use the standard python.org CPython distribution when possible; other Tk builds may exhibit different window-manager behavior.
