@@ -4,6 +4,8 @@
 
 An offline Python desktop application for introductory DNA/RNA analysis, global sequence alignment and a SQLite-backed user/admin workflow. It is an academic tool, not a validated clinical or research pipeline.
 
+[Live Demo](https://a-ai-imran.github.io/BioSeqAnalyzer-V2/live-demo.html)
+
 ## Application preview
 Login screenshots were captured from the native Windows desktop application; the other screenshots are native Linux desktop captures. All use fictional sample records or demonstration sequences, not mockups. Window appearance may differ slightly across operating systems.
 
