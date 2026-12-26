@@ -125,14 +125,15 @@ def audit_capture(name, app, toggle, settle, expected_before, expected_after, ou
     if len(prior) < 3 or len(final) < 3:
         raise Inconclusive("Insufficient stable old/new screen samples.")
     old, new = prior[-1], final[-1]
-    old.save(output / f"{name}-old.png")
-    new.save(output / f"{name}-new.png")
     if not all(close_enough(old,f) for f in prior[-3:]) or not all(close_enough(new,f) for f in final[-3:]):
         raise Inconclusive(f"{name}: old/new reference frames were unstable.")
     if background_share(old,expected_before)<.03 or background_share(new,expected_after)<.03:
         raise Inconclusive(f"{name}: sampled screen does not contain expected theme backgrounds; desktop may be occluded.")
     if min(text_edge_share(old),text_edge_share(new))<.012 or compare(old,new)[0]<20:
         raise Inconclusive(f"{name}: reference screen lacks expected foreground detail or color change.")
+    # Save desktop pixels only after verifying that both references belong to
+    # the synthetic app. An occluding console/other desktop is not an artifact.
+    old.save(output / f"{name}-old.png");new.save(output / f"{name}-new.png")
     timeline=[]
     first_new=False;reversal=False
     for index,(stamp,frame) in enumerate(frames):
@@ -141,7 +142,7 @@ def audit_capture(name, app, toggle, settle, expected_before, expected_after, ou
         else:label="PARTIAL"
         if label=="NEW":first_new=True
         elif label=="OLD" and first_new:reversal=True
-        if label=="PARTIAL" and sum(item["phase"]=="PARTIAL" for item in timeline)<12:
+        if label=="PARTIAL" and max(background_share(frame,expected_before),background_share(frame,expected_after))>=.03 and sum(item["phase"]=="PARTIAL" for item in timeline)<12:
             frame.save(output / f"{name}-partial-{index:03d}.png")
         timeline.append({"frame":index,"ms":round((stamp-switch_start)*1000,2),"phase":label,
                          "old_distance":tuple(round(v,3) for v in compare(frame,old)),
@@ -225,8 +226,12 @@ def run(args):
                     # A visible native wrapper must be restored after each toggle.
                     assert app.winfo_viewable()
                     if os.name=="nt":
-                        api=application._windows_redraw_api();hwnd=int(str(app.tk.call("wm","frame",app._w)),0)
-                        hwnd=api.GetAncestor(hwnd,2) or hwnd
+                        import ctypes
+                        from ctypes import wintypes
+                        api=ctypes.WinDLL("user32",use_last_error=True)
+                        api.GetAncestor.argtypes=(wintypes.HWND,wintypes.UINT);api.GetAncestor.restype=wintypes.HWND
+                        api.IsWindowVisible.argtypes=(wintypes.HWND,);api.IsWindowVisible.restype=wintypes.BOOL
+                        hwnd=int(str(app.tk.call("wm","frame",app._w)),0);hwnd=api.GetAncestor(hwnd,2) or hwnd
                         assert api.IsWindowVisible(hwnd),"Native wrapper still hidden after reveal."
                 check("admin-first-dark-light");check("admin-repeat-light-dark")
                 button("Logout",app.current_frame).invoke();settle();sign_in("frame_qa","Frame-QA-user-pass!")
