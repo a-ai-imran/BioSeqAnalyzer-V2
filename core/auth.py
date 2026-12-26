@@ -122,3 +122,16 @@ class AuthManager:
             conn.execute("UPDATE password_reset_requests SET status=? WHERE request_id=? AND status='pending'",(status,request_id))
             conn.execute("INSERT INTO activity_logs (user_id,action,details) VALUES (?,'RESET_RESOLVED',?)",(actor_id,f"Request {request_id}: {status}"))
         return temporary
+
+
+    def delete_user(self, actor_id, user_id):
+        with self.db.transaction() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._require_admin(conn, actor_id)
+            if actor_id == user_id:
+                raise PermissionError("An administrator cannot delete their own account.")
+            changed = conn.execute("DELETE FROM users WHERE user_id=? AND role='user'", (user_id,)).rowcount
+            if not changed:
+                raise ValueError("Only existing regular users can be deleted.")
+            conn.execute("INSERT INTO activity_logs (user_id,action,details) VALUES (?,'USER_DELETED',?)",
+                         (actor_id, f"Deleted user #{user_id}"))
