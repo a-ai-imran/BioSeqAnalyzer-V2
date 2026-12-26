@@ -1,4 +1,4 @@
-from ui.theme_mode import color as theme_color, label as theme_label, get_mode as theme_get_mode, toggle as theme_toggle, register as theme_register
+from ui.theme_mode import pair_color, color as theme_color, label as theme_label, get_mode as theme_get_mode, toggle as theme_toggle, register as theme_register
 import customtkinter as ctk
 from tkinter import messagebox, simpledialog
 from core.auth import AuthManager
@@ -154,9 +154,9 @@ class LoginWindow(ctk.CTkFrame):
             width=width,
             height=height,
             corner_radius=height // 2,
-            fg_color='#385ac4' if theme_get_mode()=='Dark' else '#0f172a',
-            hover_color='#4b69ce' if theme_get_mode()=='Dark' else '#1e293b',
-            bg_color='#1b2638' if theme_get_mode()=='Dark' else '#f4f7f9',
+            fg_color=pair_color('#0f172a','#385ac4'),
+            hover_color=pair_color('#1e293b','#4b69ce'),
+            bg_color=pair_color('#f4f7f9','#1b2638'),
             text_color='#ffffff',
             font=("Arial", 13, "bold"),
             command=command
@@ -170,12 +170,12 @@ class LoginWindow(ctk.CTkFrame):
             width=width,
             height=height,
             corner_radius=height // 2,
-            fg_color='#26364a' if theme_get_mode()=='Dark' else '#ffffff',
-            hover_color='#334572' if theme_get_mode()=='Dark' else '#e2e8f0',
-            bg_color='#1b2638' if theme_get_mode()=='Dark' else '#f4f7f9',
+            fg_color=pair_color('#ffffff','#26364a'),
+            hover_color=pair_color('#e2e8f0','#334572'),
+            bg_color=pair_color('#f4f7f9','#1b2638'),
             border_width=1,
-            border_color='#53637b' if theme_get_mode()=='Dark' else '#cbd5e1',
-            text_color='#edf1ff' if theme_get_mode()=='Dark' else '#0f172a',
+            border_color=pair_color('#cbd5e1','#53637b'),
+            text_color=pair_color('#0f172a','#edf1ff'),
             font=("Arial", 12, "bold"),
             command=command
         )
