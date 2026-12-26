@@ -150,7 +150,8 @@ def audit_capture(name, app, toggle, settle, expected_before, expected_after, ou
     around = [stamp for stamp,_ in frames if switch_start-.08 <= stamp <= switch_finish+.16]
     gaps=[(b-a)*1000 for a,b in zip(around,around[1:])]
     gap=max(gaps) if gaps else float("inf")
-    result={"name":name,"callback_ms":round((switch_finish-switch_start)*1000,2),
+    first_complete=next((item["ms"] for item in timeline if item["phase"]=="NEW" and item["ms"]>=0),None)
+    result={"name":name,"first_complete_new_ms":first_complete,"callback_ms":round((switch_finish-switch_start)*1000,2),
             "samples":len(frames),"transition_samples":len(around),"max_transition_gap_ms":round(gap,2),
             "median_transition_gap_ms":round(statistics.median(gaps),2) if gaps else None,
             "native_guard_calls":list(native_marks), "partial_frames":sum(item["phase"]=="PARTIAL" for item in timeline),
@@ -240,6 +241,11 @@ def run(args):
                 if (nx,ny)!=(origin.x,origin.y):
                     if not api.SetWindowPos(owner,None,outer.left+nx-origin.x,outer.top+ny-origin.y,0,0,0x0001|0x0004|0x0010):raise Inconclusive("Could not fit the test-only client onto the desktop.")
                     settle(.15)
+                # Test-only topmost app prevents the hosted runner agent's
+                # console from covering the client during desktop capture.
+                # Production does not force topmost; the shield remains an
+                # ordinary nonactivating owned window.
+                app.attributes("-topmost", True)
                 app.focus_force();app.lift();settle(.15)
                 print(f"Native test client {app.winfo_rootx()},{app.winfo_rooty()},{app.winfo_width()},{app.winfo_height()}; desktop {vx},{vy},{vw},{vh}",flush=True)
             assert theme.get_mode()=="Dark"
