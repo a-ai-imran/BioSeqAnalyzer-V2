@@ -125,6 +125,14 @@ def _install_deferred_scrollbar():
     cls=ctk.CTkScrollbar
     if getattr(cls,"_bioseq_deferred",False):return
     cls._bioseq_deferred=True
+    # CTkScrollbar._draw() requests a recursive full Tk layout flush. When a
+    # complete alternate-theme host is being prepared, main flushes the host
+    # before revealing it, so these intermediate scrollbar flushes are redundant.
+    original_idle=cls.update_idletasks
+    def update_scroll_idle(self):
+        if not getattr(self.winfo_toplevel(),"_bioseq_batch_theme",False):
+            return original_idle(self)
+    cls.update_idletasks=update_scroll_idle
     def set_scroll(self,start,end):
         start,end=float(start),float(end)
         changed=(start,end)!=(self._start_value,self._end_value)
@@ -253,6 +261,33 @@ def refresh_dashboard_if_visible(owner):
         jobs.pop("show_dashboard",None)
         if owner.winfo_exists() and owner.content is target and not getattr(owner,"_busy_alignment",False):owner.show_dashboard()
     jobs["show_dashboard"]=owner.after(100,refresh_now)
+
+
+def schedule_theme_prewarm(owner):
+    """Warm inactive workspaces one at a time, only after the new theme is visible.
+
+    A click on a not-yet-ready workspace still builds it in the existing staged
+    deck. Never put a placeholder or partly drawn screen in front of the user.
+    """
+    import tkinter as tk
+    import time
+    root=owner.winfo_toplevel()
+    if getattr(owner,"_bioseq_theme_prewarm_job",None) is not None:return
+    order=("show_dashboard","show_sequence_analysis","show_sequence_matching","show_manage_users","show_reset_requests",
+           "show_stored_data","show_activity_logs","show_history","show_profile")
+    def step():
+        owner._bioseq_theme_prewarm_job=None
+        try:
+            if root.current_frame is not owner or not owner.winfo_exists() or not owner.winfo_ismapped():return
+            cache=owner._page_cache
+            pending=[name for name in order if name not in cache and callable(getattr(owner,name,None))]
+            if not pending:return
+            if getattr(owner,"_busy_alignment",False) or time.monotonic()-getattr(root,"_bioseq_last_input",0)<.35:
+                owner._bioseq_theme_prewarm_job=owner.after(180,step);return
+            getattr(owner,pending[0])(_prepare_only=True)
+            if len(pending)>1:owner._bioseq_theme_prewarm_job=owner.after(180,step)
+        except tk.TclError:pass
+    owner._bioseq_theme_prewarm_job=owner.after(80,step)
 
 
 def staged_page(method):
@@ -397,9 +432,18 @@ def staged_page(method):
             cache.pop(key,None)
         # Initial page already has an empty container; don't create another.
         if previous is None and not old.winfo_children() and not prewarm:
-            result=method(self,*args,**kwargs);self._visible_page_key=key
-            use_native_scrollbars(old)
-            if cacheable:cache[key]={"frame":old,"state":state(),"stamp":stamp(self),"glows":glows(old)}
+            # A theme swap that starts on Analysis/Matching/etc. need not
+            # construct an invisible dashboard first. Set up its deck and nav
+            # lifecycle normally, then main._build_frame invokes the actual
+            # selected workspace before the new host is ever revealed.
+            root=self.winfo_toplevel() if isinstance(self,tk.Misc) else None
+            skip_dashboard=(key=="show_dashboard" and getattr(root,"_bioseq_batch_theme",False)
+                            and getattr(root,"_bioseq_theme_target",None) not in (None,"dashboard"))
+            result=None if skip_dashboard else method(self,*args,**kwargs)
+            self._visible_page_key=key
+            if not skip_dashboard:
+                use_native_scrollbars(old)
+                if cacheable:cache[key]={"frame":old,"state":state(),"stamp":stamp(self),"glows":glows(old)}
             # In the idle period after the dashboard appears, prepare each tool
             # separately below the visible page. No work is needed on first click.
             if key=="show_dashboard" and isinstance(self,tk.Misc):
@@ -421,9 +465,13 @@ def staged_page(method):
                 # Prepare every navigation page while the new dashboard host
                 # is still behind the login screen. No delayed 200–700ms work
                 # competes with a user's first click after sign-in.
-                for name in ("show_sequence_analysis","show_sequence_matching","show_manage_users","show_reset_requests","show_stored_data","show_activity_logs","show_history","show_profile"):
-                    builder=getattr(self,name,None)
-                    if callable(builder) and name not in self._page_cache:builder(_prepare_only=True)
+                # On ordinary sign-in all pages are prepared in advance. A
+                # palette switch prepares just the requested workspace first;
+                # the old theme stays intact until this smaller host is ready.
+                if not getattr(self.winfo_toplevel(),"_bioseq_batch_theme",False):
+                    for name in ("show_sequence_analysis","show_sequence_matching","show_manage_users","show_reset_requests","show_stored_data","show_activity_logs","show_history","show_profile"):
+                        builder=getattr(self,name,None)
+                        if callable(builder) and name not in self._page_cache:builder(_prepare_only=True)
                 # All inactive deck pages already have frozen dimensions.
                 # No root-level Configure listener, no repeated unmapping or
                 # redraw of hidden widgets while dragging/maximizing a window.
@@ -442,6 +490,11 @@ def staged_page(method):
                             try:self.after_cancel(job)
                             except tk.TclError:pass
                         getattr(self,"_bioseq_refresh_jobs",{}).clear()
+                        job=getattr(self,"_bioseq_theme_prewarm_job",None)
+                        if job is not None:
+                            try:self.after_cancel(job)
+                            except tk.TclError:pass
+                            self._bioseq_theme_prewarm_job=None
                 tk.Misc.bind(self,"<Destroy>",detach_resize,add="+")
                 # Standard keyboard navigation with no added animation. Bind
                 # to this session only; remove when the dashboard logs out.
@@ -513,19 +566,41 @@ def staged_page(method):
         prior_entry=cache.get(key)
         try:
             result=method(self,*args,**kwargs)
+            pending_states=getattr(self,"_bioseq_pending_page_states",{})
+            pending_scrolls=getattr(self,"_bioseq_pending_page_scrolls",{})
+            restored=key in pending_states and self._restore_state is not None
+            if restored:self._restore_state(pending_states[key])
             use_native_scrollbars(stage)
-            self.update_idletasks()
-            stack=[stage]
-            while stack:
-                w=stack.pop()
-                if hasattr(w,"_rim_geometry") and hasattr(w,"_resize"):
-                    job=getattr(w,"_resize_job",None)
-                    if job is not None:
-                        try:w.after_cancel(job)
-                        except tk.TclError:pass
-                    w._resize()
-                stack.extend(w.winfo_children())
-            self.update_idletasks()
+            # During a palette change main._present() lays out the complete
+            # new host once, before showing it. Repeated per-page layout / glow
+            # flushing here only paints partial hidden trees that will be laid
+            # out again at the final host reveal.
+            batch=prewarm and isinstance(self,tk.Misc) and getattr(self.winfo_toplevel(),"_bioseq_batch_theme",False)
+            if not batch:
+                self.update_idletasks()
+                stack=[stage]
+                while stack:
+                    w=stack.pop()
+                    if hasattr(w,"_rim_geometry") and hasattr(w,"_resize"):
+                        job=getattr(w,"_resize_job",None)
+                        if job is not None:
+                            try:w.after_cancel(job)
+                            except tk.TclError:pass
+                        w._resize()
+                    stack.extend(w.winfo_children())
+                self.update_idletasks()
+            if restored:
+                positions=pending_scrolls.get(key,())
+                if positions:
+                    self.update_idletasks()
+                    scrollables=[];stack=[stage]
+                    while stack:
+                        item=stack.pop()
+                        if isinstance(item,ctk.CTkScrollableFrame):scrollables.append(item)
+                        stack.extend(reversed(item.winfo_children()))
+                    for viewport,position in zip(scrollables,positions):viewport._parent_canvas.yview_moveto(position)
+                    self.update_idletasks()
+                pending_states.pop(key,None);pending_scrolls.pop(key,None)
             if cacheable:cache[key]={"frame":stage,"state":state(),"stamp":stamp(self),"glows":glows(stage)}
         except Exception:
             self.content=old;set_state(old_state);self._busy_alignment=busy;stage.destroy();raise

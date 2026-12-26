@@ -10,6 +10,7 @@ from core.auth import AuthManager
 from core.aligner import SequenceAligner, align_off_ui
 from ui.orf_table import render_orf_table
 from core.sequence import DNASequence, RNASequence
+from utils.file_handler import resolve_analysis_sequence, read_sequence_file, detect_sequence_type
 from utils.exporter import export_analysis_txt, export_analysis_csv, export_analysis_fasta, export_analysis_pdf, export_alignment_txt, export_alignment_csv
 import math
 import time
@@ -969,8 +970,8 @@ class AdminDashboard(ctk.CTkFrame):
         header=ctk.CTkFrame(input_card,fg_color="transparent");header.pack(fill="x",padx=16,pady=(14,8))
         ctk.CTkLabel(header,text="Analyze DNA / RNA",font=(FONT_MAIN,17,"bold"),text_color=TEXT_DARK).pack(side="left")
         kind=ctk.StringVar(value="DNA")
-        ctk.CTkOptionMenu(header,variable=kind,values=["DNA","RNA"],width=112,fg_color=BLUE_PRIMARY,
-                          button_color=BLUE_HOVER).pack(side="right")
+        ctk.CTkOptionMenu(header,variable=kind,values=["Auto","DNA","RNA"],width=112,fg_color=BLUE_PRIMARY,
+                          button_color=BLUE_HOVER,command=lambda _value:update_live()).pack(side="right")
         title=ctk.CTkEntry(input_card,placeholder_text="Sequence name",height=34,border_color=glass_border(),fg_color=glass_surface(),text_color=TEXT_DARK,placeholder_text_color=TEXT_MUTED)
         title.pack(fill="x",padx=16,pady=(0,8))
         raw=ctk.CTkTextbox(input_card,height=94,fg_color=theme_color('#f5f6fc', 'surface'),border_width=1,border_color=BORDER_SOFT,font=("Consolas",13))
@@ -980,9 +981,13 @@ class AdminDashboard(ctk.CTkFrame):
         live.pack(side="right",padx=4)
         def update_live(event=None):
             seq="".join(raw.get("1.0","end").upper().split())
-            alphabet=set("ACGT") if kind.get()=="DNA" else set("ACGU")
-            valid=bool(seq) and set(seq)<=alphabet and len(seq)<=100000
-            suffix=" · Ready" if valid else " · Check sequence" if seq else ""
+            try:
+                _,_,changed=resolve_analysis_sequence(seq,kind.get())
+                suffix=" · Convert on analyze" if changed else " · Ready"
+                valid=True
+            except ValueError:
+                suffix=" · Choose type" if seq and set(seq)<=set("ACGTU") and len(seq)<=100000 else " · Check sequence" if seq else ""
+                valid=False
             live.configure(text=f"{len(seq):,} nucleotides"+suffix,
                            text_color=TEXT_MUTED if not seq or valid else theme_color('#dc2626','text'))
         raw.bind("<KeyRelease>",update_live,add="+");raw.bind("<FocusOut>",update_live,add="+")
@@ -1007,23 +1012,20 @@ class AdminDashboard(ctk.CTkFrame):
             path=filedialog.askopenfilename(parent=self,filetypes=[("Sequence files","*.txt *.fa *.fasta *.csv")])
             if not path:return
             try:
-                text=Path(path).read_text(encoding="utf-8-sig")
-                if Path(path).suffix.lower()==".csv":
-                    rows=list(csv.DictReader(text.splitlines()))
-                    if len(rows)!=1:raise ValueError("CSV must have one sequence record.")
-                    text=next((v for k,v in rows[0].items() if k.strip().lower() in ("sequence","seq","dna","rna")),None)
-                    if text is None:raise ValueError("CSV needs a sequence column.")
-                else:
-                    if sum(x.strip().startswith(">") for x in text.splitlines())>1:raise ValueError("Load one FASTA record at a time.")
-                    text="".join(x for x in text.splitlines() if not x.strip().startswith(">"))
-                seq=self._normalized_sequence(text)
-                if "U" in seq:kind.set("RNA")
-                elif "T" in seq:kind.set("DNA")
+                ok,message,seq=read_sequence_file(path,allow_mixed=True)
+                if not ok:raise ValueError(message)
+                detected=detect_sequence_type(seq)
+                kind.set(detected if detected in ("DNA","RNA") else "Auto")
                 raw.delete("1.0","end");raw.insert("1.0",seq);update_live()
             except Exception as e:messagebox.showerror("Import failed",str(e))
         def run():
             try:
-                typ=kind.get();seq=self._normalized_sequence(raw.get("1.0","end"),typ)
+                seq,typ,changed=resolve_analysis_sequence(raw.get("1.0","end"),kind.get())
+                if changed:
+                    old,new=("U","T") if typ=="DNA" else ("T","U")
+                    if not messagebox.askyesno("Confirm conversion",f"Analyze as {typ} by replacing {changed:,} {old} with {new}? The input and saved result will use the converted sequence.",parent=self):
+                        return
+                    raw.delete("1.0","end");raw.insert("1.0",seq);update_live()
                 dna=seq.replace("U","T");rna=seq.replace("T","U")
                 gc=100*(seq.count("G")+seq.count("C"))/len(seq)
                 rev=DNASequence(dna).reverse_complement()

@@ -15,7 +15,7 @@ from ui.theme_mode import refresh_dashboard_if_visible
 from ui.orf_table import render_orf_table, show_sequence_dialog
 from core.aligner import SequenceAligner, align_off_ui
 from core.orf_finder import ORFFinder
-from utils.file_handler import read_sequence_file, detect_sequence_type
+from utils.file_handler import read_sequence_file, detect_sequence_type, resolve_analysis_sequence
 from utils.exporter import export_analysis_txt, export_analysis_csv, export_analysis_fasta, export_analysis_pdf
 
 
@@ -250,7 +250,7 @@ class UserDashboard(ctk.CTkFrame):
 
     # -------------------- BIOINFORMATICS HELPERS --------------------
     def _clean_sequence_from_file(self, path):
-        ok, message, sequence = read_sequence_file(path)
+        ok, message, sequence = read_sequence_file(path, allow_mixed=True)
         if not ok:
             raise ValueError(message)
         return sequence
@@ -489,15 +489,44 @@ class UserDashboard(ctk.CTkFrame):
         )
         seq_name_entry.pack(side="left", fill="x", expand=True)
 
-        input_tabs = ctk.CTkTabview(
-            in_panel, height=155, corner_radius=12, fg_color=theme_color('#f8fbff', 'surface'),
-            segmented_button_fg_color=theme_color('#e2e8f0', 'surface'), segmented_button_selected_color=BLUE_PRIMARY,
-            segmented_button_selected_hover_color=BLUE_HOVER, segmented_button_unselected_color=theme_color('#e2e8f0', 'surface'),
-            text_color=TEXT_DARK,
-        )
-        input_tabs.pack(fill="x", padx=20, pady=(4, 10))
-        tab_paste = input_tabs.add("Paste Text")
-        tab_upload = input_tabs.add("Upload File")
+        input_kind = ctk.StringVar(value="Auto")
+        ctk.CTkLabel(name_row, text="Input type", font=(FONT_MAIN, 11, "bold"), text_color=TEXT_MUTED).pack(side="left", padx=(12, 6))
+        ctk.CTkOptionMenu(name_row, variable=input_kind, values=["Auto", "DNA", "RNA"],
+                          width=102, fg_color=BLUE_PRIMARY, button_color=BLUE_HOVER).pack(side="right")
+
+        # Explicit flat buttons avoid CTkTabview's segmented-button edge
+        # at fractional display scaling. Both input panels stay constructed.
+        input_panel = ctk.CTkFrame(in_panel, corner_radius=12, border_width=0,
+                                   fg_color=theme_color('#f8fbff', 'surface'))
+        input_panel.pack(fill="x", padx=20, pady=(4, 10))
+        tabs_bar = ctk.CTkFrame(input_panel, fg_color="transparent", border_width=0)
+        tabs_bar.pack(pady=(7, 5))
+        body = ctk.CTkFrame(input_panel, height=112, fg_color="transparent", border_width=0)
+        body.pack(fill="x", padx=6, pady=(0, 6))
+        body.pack_propagate(False)
+        tab_paste = ctk.CTkFrame(body, fg_color="transparent", border_width=0)
+        tab_upload = ctk.CTkFrame(body, fg_color="transparent", border_width=0)
+        panels = {"Paste Text": tab_paste, "Upload File": tab_upload}
+        tab_buttons = {}
+        active_input = ["Paste Text"]
+        def select_input_tab(name):
+            if name not in panels: name = "Paste Text"
+            active_input[0] = name
+            for key, panel in panels.items():
+                if key != name: panel.pack_forget()
+            panels[name].pack(fill="both", expand=True)
+            for key, btn in tab_buttons.items():
+                selected = key == name
+                btn.configure(fg_color=BLUE_PRIMARY if selected else theme_color('#e2e8f0','surface'),
+                              hover_color=BLUE_HOVER if selected else glass_surface(),
+                              text_color="#ffffff" if selected else TEXT_DARK)
+        for name in panels:
+            btn = ctk.CTkButton(tabs_bar, text=name, width=106, height=28, corner_radius=8,
+                                border_width=0, font=(FONT_MAIN, 12, "bold"),
+                                command=lambda key=name: select_input_tab(key))
+            btn.pack(side="left", padx=3)
+            tab_buttons[name] = btn
+        select_input_tab("Paste Text")
 
         seq_textbox = ctk.CTkTextbox(
             tab_paste, height=90, corner_radius=10, fg_color=theme_color('#ffffff', 'surface'),
@@ -519,7 +548,7 @@ class UserDashboard(ctk.CTkFrame):
                 seq_textbox.delete("1.0", "end")
                 seq_textbox.insert("1.0", loaded)
                 upload_status.configure(text=f"Loaded ({len(loaded)} bases)", text_color=theme_color('#059669', 'text'))
-                input_tabs.set("Paste Text")
+                select_input_tab("Paste Text")
 
         ctk.CTkButton(
             tab_upload, text="Choose File", width=180, height=36, corner_radius=10,
@@ -652,19 +681,18 @@ class UserDashboard(ctk.CTkFrame):
                              lambda title,seq:show_sequence_dialog(self,title,seq))
 
         def run_analysis():
-            seq = "".join(seq_textbox.get("1.0", "end").upper().split())
-            if not seq:
-                messagebox.showwarning("Empty Input", "Please paste or upload a DNA/RNA sequence.")
+            try:
+                seq, sequence_type, changed = resolve_analysis_sequence(
+                    seq_textbox.get("1.0", "end"), input_kind.get())
+            except ValueError as error:
+                messagebox.showwarning("Check sequence", str(error), parent=self)
                 return
-            if len(seq) > 100_000:
-                messagebox.showerror("Input too long", "Analyze up to 100,000 bases at a time.")
-                return
-            sequence_type = detect_sequence_type(seq)
-            if sequence_type == "AMBIGUOUS":
-                choice = messagebox.askyesnocancel("Sequence type", "This sequence contains only A, C and G. Is it DNA? Choose No for RNA.")
-                if choice is None:
+            if changed:
+                old, new = ("U", "T") if sequence_type == "DNA" else ("T", "U")
+                if not messagebox.askyesno("Confirm conversion",
+                        f"Analyze as {sequence_type} by replacing {changed:,} {old} with {new}? The input and saved result will use the converted sequence.", parent=self):
                     return
-                sequence_type = "DNA" if choice else "RNA"
+                seq_textbox.delete("1.0","end");seq_textbox.insert("1.0",seq)
             if sequence_type == "DNA":
                 seq_type, is_rna, dna_seq, transcript = "DNA", False, seq, seq.replace("T", "U")
                 counts = {b: seq.count(b) for b in ["A", "T", "G", "C"]}
@@ -691,14 +719,15 @@ class UserDashboard(ctk.CTkFrame):
             self._safe_save_analysis(data)
             render_results(data)
 
-        def capture():return (seq_name_entry.get(),seq_textbox.get("1.0","end-1c"),input_tabs.get(),rendered[0],
-                             self.last_analysis,self._saved_analysis,self._saved_analysis_id)
+        def capture():return (seq_name_entry.get(),seq_textbox.get("1.0","end-1c"),active_input[0],rendered[0],
+                             self.last_analysis,self._saved_analysis,self._saved_analysis_id,input_kind.get())
         def restore(state):
-            name,sequence,tab,data,last,saved,saved_id=state
+            name,sequence,tab,data,last,saved,saved_id=state[:7]
+            input_kind.set(state[7] if len(state)>7 else "Auto")
             seq_name_entry.delete(0,"end")
             if name:seq_name_entry.insert(0,name)
             seq_textbox.delete("1.0","end");seq_textbox.insert("1.0",sequence)
-            input_tabs.set(tab);self.last_analysis=last;self._saved_analysis=saved;self._saved_analysis_id=saved_id
+            select_input_tab(tab);self.last_analysis=last;self._saved_analysis=saved;self._saved_analysis_id=saved_id
             if data is not None:render_results(data)
             else:
                 rendered[0]=None
