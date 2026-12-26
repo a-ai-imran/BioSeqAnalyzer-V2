@@ -149,6 +149,19 @@ class RegressionTests(unittest.TestCase):
             SequenceAligner("A"*2000,"C"*2000).align()
         with self.assertRaises(ValueError):
             SequenceAligner("AX","AC").align()
+    def test_explicit_analysis_sequence_type(self):
+        from utils.file_handler import resolve_analysis_sequence
+        self.assertEqual(resolve_analysis_sequence("ATGU", "DNA"), ("ATGT", "DNA", 1))
+        self.assertEqual(resolve_analysis_sequence("ATGU", "RNA"), ("AUGU", "RNA", 1))
+        self.assertEqual(resolve_analysis_sequence("AUG", "Auto"), ("AUG", "RNA", 0))
+        self.assertEqual(resolve_analysis_sequence("ACG", "DNA"), ("ACG", "DNA", 0))
+        for invalid in ("ATGU", "ACG", "ACGX"):
+            with self.assertRaises(ValueError):
+                resolve_analysis_sequence(invalid, "Auto")
+        p=self.path/"mixed.fa";p.write_text(">mixed\nATGU\n")
+        self.assertFalse(read_sequence_file(str(p))[0])
+        self.assertEqual(read_sequence_file(str(p), allow_mixed=True)[2],"ATGU")
+
     def test_file_validation_and_pdf(self):
         p=self.path/"one.fa";p.write_text(">demo\nATG\nGCC\nTAA\n")
         self.assertEqual(read_sequence_file(str(p))[2],"ATGGCCTAA")
