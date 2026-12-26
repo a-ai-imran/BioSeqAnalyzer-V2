@@ -9,6 +9,7 @@ Native Linux desktop screenshots below show fictional sample records and demonst
 
 | Light mode | Dark mode |
 | --- | --- |
+| ![Login screen in Light mode](assets/screenshots/current-login-light.png) | ![Login screen in Dark mode](assets/screenshots/current-login-dark.png) |
 | ![Admin dashboard in Light mode](assets/screenshots/current-admin-dashboard-light.png) | ![Admin dashboard in Dark mode](assets/screenshots/current-admin-dashboard-dark.png) |
 | ![Admin sequence analysis with DNA input type selected, Light mode](assets/screenshots/current-admin-analysis-light.png) | ![Admin sequence analysis with DNA input type selected, Dark mode](assets/screenshots/current-admin-analysis-dark.png) |
 | ![User Upload File tab and input type selector, Light mode](assets/screenshots/current-user-upload-light.png) | ![User Upload File tab and input type selector, Dark mode](assets/screenshots/current-user-upload-dark.png) |
