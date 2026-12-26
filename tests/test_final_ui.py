@@ -238,6 +238,35 @@ class FinalUITests(unittest.TestCase):
             find(u.content,"Run Alignment").invoke();finish(u.content,u)
             self.assertEqual(count("alignment_history",self.one["user_id"]),before+1)
             self.assertFalse(error.called,str(error.call_args_list))
+    def test_analysis_type_conversion_requires_confirmation(self):
+        with self.patches(),patch.object(ad.messagebox,"askyesno",return_value=False) as ask:
+            a=AdminHarness(self.db,self.admin);a.show_sequence_analysis()
+            a.restore_view_state(("Mixed DNA","ATGGCCUAA","DNA",None,False))
+            find(a.content,"Analyze Sequence").invoke()
+            self.assertIsNone(a.capture_view_state()[3])
+            self.assertEqual(a.capture_view_state()[1],"ATGGCCUAA")
+            ask.return_value=True
+            find(a.content,"Analyze Sequence").invoke()
+            self.assertEqual(a.capture_view_state()[3]["sequence"],"ATGGCCTAA")
+            u=UserHarness(self.db,self.one);u.show_sequence_analysis()
+            u.restore_view_state(("Mixed RNA","ATGGCCUAA","Paste Text",None,None,None,None,"RNA"))
+            find(u.content,"Upload File").invoke()
+            self.assertEqual(u.capture_view_state()[2],"Upload File")
+            find(u.content,"Paste Text").invoke()
+            self.assertEqual(u.capture_view_state()[1:3],("ATGGCCUAA","Paste Text"))
+            ask.return_value=False
+            find(u.content,"Analyze Sequence").invoke()
+            self.assertIsNone(u.capture_view_state()[3])
+            ask.return_value=True
+            find(u.content,"Analyze Sequence").invoke()
+            result=u.capture_view_state()[3]
+            self.assertEqual(result["sequence"],"AUGGCCUAA")
+            self.assertEqual(result["seq_type"],"RNA")
+            self.assertEqual(u.capture_view_state()[7],"RNA")
+            saved=u.capture_view_state()
+            u.show_sequence_analysis();u.restore_view_state(saved)
+            self.assertEqual(u.capture_view_state(),saved)
+
     def test_rna_orfs_clear_draft_and_blocked_save(self):
         with self.patches(),patch.object(ad.messagebox,"askyesno",return_value=True),patch.object(ad.messagebox,"showerror") as error:
             a=AdminHarness(self.db,self.admin);a.show_sequence_analysis()
