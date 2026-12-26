@@ -174,6 +174,7 @@ def run(args):
     output=Path(args.output_dir).resolve();output.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="bioseq-theme-frame-") as tmp:
         # A disposable config/database, never the user's real files.
+        os.environ["BIOSEQ_THEME_FRAME_AUDIT"]="1"
         os.environ["XDG_CONFIG_HOME"]=tmp
         if os.name=="nt":os.environ["APPDATA"]=tmp
         prefs=Path(tmp)/"BioSeqAnalyzer";prefs.mkdir();(prefs/"ui-preferences.json").write_text('{"theme":"Dark"}',encoding="utf-8")
@@ -213,6 +214,34 @@ def run(args):
             screen_w,screen_h=app.winfo_screenwidth(),app.winfo_screenheight()
             if screen_w<1020 or screen_h<660:raise Inconclusive("Desktop resolution too small for the app's minimum client size.")
             app.geometry("1020x640+0+0");app.lift();settle(.25)
+            if os.name=="nt":
+                # Hosted runner desktops may be only 1024 pixels wide, while
+                # Tk's 1020-pixel CLIENT has a surrounding OS resize border.
+                # Move the actual test-only wrapper just enough that its client
+                # lies inside the screen; never relax the application's capture
+                # bounds or change the user's desktop/display resolution.
+                import ctypes
+                from ctypes import wintypes as w
+                api=ctypes.WinDLL("user32",use_last_error=True)
+                api.GetAncestor.argtypes=(w.HWND,w.UINT);api.GetAncestor.restype=w.HWND
+                api.GetClientRect.argtypes=api.GetWindowRect.argtypes=(w.HWND,ctypes.POINTER(w.RECT))
+                api.GetClientRect.restype=api.GetWindowRect.restype=w.BOOL
+                api.ClientToScreen.argtypes=(w.HWND,ctypes.POINTER(w.POINT));api.ClientToScreen.restype=w.BOOL
+                api.SetWindowPos.argtypes=(w.HWND,w.HWND,ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_int,w.UINT);api.SetWindowPos.restype=w.BOOL
+                api.GetSystemMetrics.argtypes=(ctypes.c_int,);api.GetSystemMetrics.restype=ctypes.c_int
+                owner=int(str(app.tk.call("wm","frame",app._w)),0);owner=api.GetAncestor(owner,2) or owner
+                client=w.RECT();outer=w.RECT();origin=w.POINT(0,0)
+                if not (api.GetClientRect(owner,ctypes.byref(client)) and api.GetWindowRect(owner,ctypes.byref(outer)) and api.ClientToScreen(owner,ctypes.byref(origin))):
+                    raise Inconclusive("Could not locate native test window rectangle.")
+                vx,vy,vw,vh=(api.GetSystemMetrics(i) for i in (76,77,78,79))
+                cw,ch=client.right-client.left,client.bottom-client.top
+                if cw>vw or ch>vh:raise Inconclusive("Client is larger than the hosted desktop.")
+                nx=max(vx,min(origin.x,vx+vw-cw));ny=max(vy,min(origin.y,vy+vh-ch))
+                if (nx,ny)!=(origin.x,origin.y):
+                    if not api.SetWindowPos(owner,None,outer.left+nx-origin.x,outer.top+ny-origin.y,0,0,0x0001|0x0004|0x0010):raise Inconclusive("Could not fit the test-only client onto the desktop.")
+                    settle(.15)
+                app.focus_force();app.lift();settle(.15)
+                print(f"Native test client {app.winfo_rootx()},{app.winfo_rooty()},{app.winfo_width()},{app.winfo_height()}; desktop {vx},{vy},{vw},{vh}",flush=True)
             assert theme.get_mode()=="Dark"
             with patch.object(application,"_atomic_windows_reveal",track_guard):
                 sign_in("admin","Frame-QA-admin-pass!",True)
