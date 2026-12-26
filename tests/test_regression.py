@@ -84,6 +84,43 @@ class RegressionTests(unittest.TestCase):
         self.assertTrue(self.auth.login_user("testuser","new-user-password")[0])
         with self.assertRaises(ValueError):
             self.auth.set_user_status(admin["user_id"],admin["user_id"],"blocked")
+    def test_local_large_alignment_worker(self):
+        from core.aligner import align_off_ui
+        import threading
+        first, second = "ATGC" * 120, "AUGC" * 120
+        expected = SequenceAligner(first, second, match=2, mismatch=-1, gap=-2).align()
+        self.assertEqual(align_off_ui(first, second), expected)
+        self.assertEqual(expected["matches"], len(first))
+        self.assertEqual(expected["aligned_seq2"], second)
+        second = second[:-3] + "CC"
+        self.assertEqual(align_off_ui(first, second),
+                         SequenceAligner(first, second, match=2, mismatch=-1, gap=-2).align())
+        cancel = threading.Event()
+        cancel.set()
+        with self.assertRaisesRegex(RuntimeError, "cancelled"):
+            align_off_ui(first, second, cancel=cancel)
+        cancel.clear()
+        timer = threading.Timer(0.05, cancel.set)
+        timer.start()
+        try:
+            with self.assertRaisesRegex(RuntimeError, "cancelled"):
+                align_off_ui("ATGC" * 450, "AUGC" * 450, cancel=cancel)
+        finally:
+            timer.cancel()
+
+    def test_orf_page_bounds(self):
+        from ui.orf_table import page_bounds
+        self.assertEqual(page_bounds(0, 99), (0, 0, 0, 1))
+        self.assertEqual(page_bounds(17, 0), (0, 0, 8, 3))
+        self.assertEqual(page_bounds(17, 1), (1, 8, 16, 3))
+        self.assertEqual(page_bounds(17, 99), (2, 16, 17, 3))
+        self.assertEqual(page_bounds(17, -1), (0, 0, 8, 3))
+
+    def test_history_indexes(self):
+        with self.db.transaction() as conn:
+            indexes = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+            self.assertTrue({"idx_analysis_user", "idx_alignment_user", "idx_orf_analysis", "idx_reset_user_status", "idx_reset_status", "idx_activity_user", "idx_users_role_status"} <= indexes)
+
     def test_foreign_keys_and_activity(self):
         u=self.user()
         with self.db.transaction() as c:

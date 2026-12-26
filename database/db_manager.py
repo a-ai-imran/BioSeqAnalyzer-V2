@@ -172,6 +172,18 @@ class DatabaseManager:
             )
         """)
 
+        # Idempotent indexes for owner-scoped history, foreign keys and filters.
+        for statement in (
+            "CREATE INDEX IF NOT EXISTS idx_analysis_user ON sequence_analyses(user_id, analysis_id DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_alignment_user ON alignment_history(user_id, align_id DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_orf_analysis ON orf_results(analysis_id)",
+            "CREATE INDEX IF NOT EXISTS idx_reset_user_status ON password_reset_requests(user_id, status)",
+            "CREATE INDEX IF NOT EXISTS idx_reset_status ON password_reset_requests(status, request_id DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_activity_user ON activity_logs(user_id, log_id DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_users_role_status ON users(role, status)",
+        ):
+            cursor.execute(statement)
+
         columns = {row[1] for row in cursor.execute("PRAGMA table_info(users)")}
         if "must_change_password" not in columns:
             cursor.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
@@ -188,3 +200,20 @@ class DatabaseManager:
         )
         conn.commit()
         conn.close()
+
+    def delete_history(self, user_id, record_id, kind):
+        with self.transaction() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            active = conn.execute("SELECT 1 FROM users WHERE user_id=? AND role='user' AND status='active' AND must_change_password=0", (user_id,)).fetchone()
+            if not active:
+                raise PermissionError("An active regular user is required.")
+            if kind == "analysis":
+                changed = conn.execute("DELETE FROM sequence_analyses WHERE analysis_id=? AND user_id=?", (record_id,user_id)).rowcount
+            elif kind == "alignment":
+                changed = conn.execute("DELETE FROM alignment_history WHERE align_id=? AND user_id=?", (record_id,user_id)).rowcount
+            else:
+                raise ValueError("Invalid record type.")
+            if not changed:
+                raise ValueError("Record not found or not owned by this account.")
+            conn.execute("INSERT INTO activity_logs (user_id,action,details) VALUES (?,'HISTORY_DELETED',?)",
+                         (user_id,f"Deleted {kind} #{record_id}"))
