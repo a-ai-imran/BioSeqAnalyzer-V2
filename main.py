@@ -57,6 +57,10 @@ class _WindowsThemeShield:
         import ctypes
         from ctypes import wintypes as w
         from ctypes import byref
+        def unavailable(reason):
+            if os.environ.get("BIOSEQ_THEME_FRAME_AUDIT")=="1":
+                print(f"Theme snapshot fallback: {reason} (Win32 error {ctypes.get_last_error()})",flush=True)
+            return None
         u=ctypes.WinDLL("user32",use_last_error=True)
         g=ctypes.WinDLL("gdi32",use_last_error=True)
         d=ctypes.WinDLL("dwmapi",use_last_error=True)
@@ -95,39 +99,39 @@ class _WindowsThemeShield:
         owner=u.GetAncestor(owner,2) or owner
         foreground=u.GetForegroundWindow()
         foreground=u.GetAncestor(foreground,2) or foreground if foreground else None
-        if not owner or foreground!=owner or not u.IsWindowVisible(owner) or u.IsIconic(owner):return None
+        if not owner or foreground!=owner or not u.IsWindowVisible(owner) or u.IsIconic(owner):return unavailable("window is not visible foreground owner")
         rect=w.RECT();origin=w.POINT(0,0)
-        if not u.GetClientRect(owner,byref(rect)) or not u.ClientToScreen(owner,byref(origin)):return None
+        if not u.GetClientRect(owner,byref(rect)) or not u.ClientToScreen(owner,byref(origin)):return unavailable("client rectangle unavailable")
         width,height=rect.right-rect.left,rect.bottom-rect.top
         x,y=origin.x,origin.y
         vx,vy=u.GetSystemMetrics(76),u.GetSystemMetrics(77)
         vw,vh=u.GetSystemMetrics(78),u.GetSystemMetrics(79)
         # Copy only the visible client rectangle, never surrounding desktop.
-        if width<100 or height<100 or width*height>32_000_000:return None
-        if x<vx or y<vy or x+width>vx+vw or y+height>vy+vh:return None
+        if width<100 or height<100 or width*height>32_000_000:return unavailable("client size outside supported bounds")
+        if x<vx or y<vy or x+width>vx+vw or y+height>vy+vh:return unavailable(f"client {x},{y},{width},{height} outside desktop {vx},{vy},{vw},{vh}")
         screen=memory=bitmap=prior=overlay=None
         success=False
         try:
             screen=u.GetDC(None)
-            if not screen:return None
+            if not screen:return unavailable("GetDC")
             memory=g.CreateCompatibleDC(screen)
-            if not memory:return None
+            if not memory:return unavailable("CreateCompatibleDC")
             bitmap=g.CreateCompatibleBitmap(screen,width,height)
-            if not bitmap:return None
+            if not bitmap:return unavailable("CreateCompatibleBitmap")
             prior=g.SelectObject(memory,bitmap)
-            if not prior:return None
+            if not prior:return unavailable("SelectObject")
             # SRCCOPY | CAPTUREBLT, only the client's pixels. Bitmap remains
             # in-process and is never saved, transmitted, or retained.
-            if not g.BitBlt(memory,0,0,width,height,screen,x,y,0x00CC0020|0x40000000):return None
+            if not g.BitBlt(memory,0,0,width,height,screen,x,y,0x00CC0020|0x40000000):return unavailable("BitBlt")
             # A hidden owned popup, no activation/taskbar entry. Install the
             # complete opaque bitmap before letting the compositor show it.
             exstyle=0x00080000|0x08000000|0x00000080
             overlay=u.CreateWindowExW(exstyle,"STATIC","",0x80000000,x,y,width,height,owner,None,None,None)
-            if not overlay:return None
+            if not overlay:return unavailable("CreateWindowExW")
             point=w.POINT(x,y);size=w.SIZE(width,height);source=w.POINT(0,0)
-            if not u.UpdateLayeredWindow(overlay,screen,byref(point),byref(size),memory,byref(source),0,None,4):return None
+            if not u.UpdateLayeredWindow(overlay,screen,byref(point),byref(size),memory,byref(source),0,None,4):return unavailable("UpdateLayeredWindow")
             # SWP_NOACTIVATE | SWP_SHOWWINDOW; owner stays mapped throughout.
-            if not u.SetWindowPos(overlay,None,x,y,width,height,0x0010|0x0040):return None
+            if not u.SetWindowPos(overlay,None,x,y,width,height,0x0010|0x0040):return unavailable("SetWindowPos")
             d.DwmFlush()
             success=True
             return cls(u,d,owner,overlay)
@@ -164,7 +168,9 @@ def _atomic_windows_reveal(window,enabled=True,*,factory=None):
     shield=None
     try:
         if window.winfo_viewable():shield=(factory or _WindowsThemeShield.create)(window)
-    except Exception:shield=None
+    except Exception as error:
+        if os.environ.get("BIOSEQ_THEME_FRAME_AUDIT")=="1":print(f"Theme snapshot fallback: {type(error).__name__}: {error}",flush=True)
+        shield=None
     if shield is None:
         yield False;return
     try:
