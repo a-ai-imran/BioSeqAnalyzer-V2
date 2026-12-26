@@ -41,70 +41,137 @@ ctk.set_appearance_mode(theme_get_mode().lower())
 ctk.set_default_color_theme("blue")
 
 
-# Microsoft WM_SETREDRAW / RedrawWindow. Use a visible native Tk wrapper only;
-# never hide, withdraw, move or change alpha for an ordinary theme switch.
-_WM_SETREDRAW = 0x000B
-_GA_ROOT = 2
-_RDW_ATOMIC = 0x0001 | 0x0004 | 0x0080 | 0x0100 | 0x0400
+# A native Windows owned, opaque layered window holds the old client bitmap
+# while Tk's already prepared replacement paints. It never hides or redraw-
+# locks the real application window. Microsoft UpdateLayeredWindow replaces
+# the entire layered bitmap in one operation; no fade or animation is added.
+_RDW_FULL = 0x0001 | 0x0004 | 0x0080 | 0x0100 | 0x0400
 
 
-def _windows_redraw_api():
-    import ctypes
-    from ctypes import wintypes
-    api=ctypes.WinDLL("user32",use_last_error=True)
-    api.GetAncestor.argtypes=(wintypes.HWND,wintypes.UINT)
-    api.GetAncestor.restype=wintypes.HWND
-    api.IsWindow.argtypes=api.IsWindowVisible.argtypes=(wintypes.HWND,)
-    api.IsWindow.restype=api.IsWindowVisible.restype=wintypes.BOOL
-    api.SendMessageW.argtypes=(wintypes.HWND,wintypes.UINT,wintypes.WPARAM,wintypes.LPARAM)
-    api.SendMessageW.restype=ctypes.c_ssize_t
-    api.RedrawWindow.argtypes=(wintypes.HWND,ctypes.POINTER(wintypes.RECT),wintypes.HRGN,wintypes.UINT)
-    api.RedrawWindow.restype=wintypes.BOOL
-    return api
+class _WindowsThemeShield:
+    def __init__(self,user32,dwm,owner,overlay):
+        self.user32=user32;self.dwm=dwm;self.owner=owner;self.overlay=overlay
+
+    @classmethod
+    def create(cls,window):
+        import ctypes
+        from ctypes import wintypes as w
+        from ctypes import byref
+        u=ctypes.WinDLL("user32",use_last_error=True)
+        g=ctypes.WinDLL("gdi32",use_last_error=True)
+        d=ctypes.WinDLL("dwmapi",use_last_error=True)
+        def signature(dll,name,result,*args):
+            fn=getattr(dll,name);fn.restype=result;fn.argtypes=args;return fn
+        handle=w.HANDLE;hwnd=w.HWND;hdc=w.HDC;integer=ctypes.c_int
+        signature(u,"GetAncestor",hwnd,hwnd,w.UINT)
+        signature(u,"GetForegroundWindow",hwnd)
+        signature(u,"IsWindow",w.BOOL,hwnd)
+        signature(u,"IsWindowVisible",w.BOOL,hwnd)
+        signature(u,"IsIconic",w.BOOL,hwnd)
+        signature(u,"GetClientRect",w.BOOL,hwnd,ctypes.POINTER(w.RECT))
+        signature(u,"ClientToScreen",w.BOOL,hwnd,ctypes.POINTER(w.POINT))
+        signature(u,"GetSystemMetrics",integer,integer)
+        signature(u,"GetDC",hdc,hwnd)
+        signature(u,"ReleaseDC",integer,hwnd,hdc)
+        signature(u,"CreateWindowExW",hwnd,w.DWORD,w.LPCWSTR,w.LPCWSTR,w.DWORD,
+                  integer,integer,integer,integer,hwnd,handle,handle,ctypes.c_void_p)
+        signature(u,"UpdateLayeredWindow",w.BOOL,hwnd,hdc,ctypes.POINTER(w.POINT),
+                  ctypes.POINTER(w.SIZE),hdc,ctypes.POINTER(w.POINT),w.DWORD,ctypes.c_void_p,w.DWORD)
+        signature(u,"SetWindowPos",w.BOOL,hwnd,hwnd,integer,integer,integer,integer,w.UINT)
+        signature(u,"DestroyWindow",w.BOOL,hwnd)
+        signature(u,"RedrawWindow",w.BOOL,hwnd,ctypes.POINTER(w.RECT),w.HRGN,w.UINT)
+        signature(g,"CreateCompatibleDC",hdc,hdc)
+        signature(g,"CreateCompatibleBitmap",handle,hdc,integer,integer)
+        signature(g,"SelectObject",handle,hdc,handle)
+        signature(g,"BitBlt",w.BOOL,hdc,integer,integer,integer,integer,hdc,integer,integer,w.DWORD)
+        signature(g,"DeleteObject",w.BOOL,handle)
+        signature(g,"DeleteDC",w.BOOL,hdc)
+        signature(d,"DwmFlush",ctypes.c_long)
+        try:
+            raw=str(window.tk.call("wm","frame",window._w))
+            try:owner=int(raw,0)
+            except ValueError:owner=int(raw)
+        except (AttributeError,ValueError,TypeError,tk.TclError):owner=int(window.winfo_id())
+        owner=u.GetAncestor(owner,2) or owner
+        foreground=u.GetForegroundWindow()
+        foreground=u.GetAncestor(foreground,2) or foreground if foreground else None
+        if not owner or foreground!=owner or not u.IsWindowVisible(owner) or u.IsIconic(owner):return None
+        rect=w.RECT();origin=w.POINT(0,0)
+        if not u.GetClientRect(owner,byref(rect)) or not u.ClientToScreen(owner,byref(origin)):return None
+        width,height=rect.right-rect.left,rect.bottom-rect.top
+        x,y=origin.x,origin.y
+        vx,vy=u.GetSystemMetrics(76),u.GetSystemMetrics(77)
+        vw,vh=u.GetSystemMetrics(78),u.GetSystemMetrics(79)
+        # Copy only the visible client rectangle, never surrounding desktop.
+        if width<100 or height<100 or width*height>32_000_000:return None
+        if x<vx or y<vy or x+width>vx+vw or y+height>vy+vh:return None
+        screen=memory=bitmap=prior=overlay=None
+        success=False
+        try:
+            screen=u.GetDC(None)
+            if not screen:return None
+            memory=g.CreateCompatibleDC(screen)
+            if not memory:return None
+            bitmap=g.CreateCompatibleBitmap(screen,width,height)
+            if not bitmap:return None
+            prior=g.SelectObject(memory,bitmap)
+            if not prior:return None
+            # SRCCOPY | CAPTUREBLT, only the client's pixels. Bitmap remains
+            # in-process and is never saved, transmitted, or retained.
+            if not g.BitBlt(memory,0,0,width,height,screen,x,y,0x00CC0020|0x40000000):return None
+            # A hidden owned popup, no activation/taskbar entry. Install the
+            # complete opaque bitmap before letting the compositor show it.
+            exstyle=0x00080000|0x08000000|0x00000080
+            overlay=u.CreateWindowExW(exstyle,"STATIC","",0x80000000,x,y,width,height,owner,None,None,None)
+            if not overlay:return None
+            point=w.POINT(x,y);size=w.SIZE(width,height);source=w.POINT(0,0)
+            if not u.UpdateLayeredWindow(overlay,screen,byref(point),byref(size),memory,byref(source),0,None,4):return None
+            # SWP_NOACTIVATE | SWP_SHOWWINDOW; owner stays mapped throughout.
+            if not u.SetWindowPos(overlay,None,x,y,width,height,0x0010|0x0040):return None
+            d.DwmFlush()
+            success=True
+            return cls(u,d,owner,overlay)
+        finally:
+            if overlay and not success:u.DestroyWindow(overlay)
+            if prior and memory:g.SelectObject(memory,prior)
+            if bitmap:g.DeleteObject(bitmap)
+            if memory:g.DeleteDC(memory)
+            if screen:u.ReleaseDC(None,screen)
+
+    def finish_paint(self):
+        # Paint the mapped owner and all native children while the separate
+        # layered bitmap still covers it. Wait for DWM before removing cover.
+        if self.user32.IsWindow(self.owner) and not self.user32.IsIconic(self.owner):
+            self.user32.RedrawWindow(self.owner,None,None,_RDW_FULL)
+            self.dwm.DwmFlush()
+
+    def close(self):
+        overlay,self.overlay=self.overlay,None
+        if overlay and self.user32.IsWindow(overlay):
+            self.user32.DestroyWindow(overlay)
+            self.dwm.DwmFlush()
 
 
 @contextmanager
-def _atomic_windows_reveal(window,enabled=True,*,api=None):
-    """Bracket one already-laid-out host swap with native Windows redraw.
+def _atomic_windows_reveal(window,enabled=True,*,factory=None):
+    """Retain one already complete old bitmap until the live host is painted.
 
-    On other platforms, a hidden/invalid wrapper, or an unavailable native
-    function, yield False so the normal Tk reveal is used. Do not pump the
-    native event queue while redraw is disabled. Always re-enable in finally.
+    Unsupported/unfocused/hidden windows use direct Tk rendering. The native
+    cover is separate, opaque, owned, non-activating, and always destroyed.
     """
-    if not enabled or (api is None and os.name!="nt"):
+    if not enabled or (factory is None and os.name!="nt"):
         yield False;return
-    hwnd=None
+    shield=None
     try:
-        if window.winfo_viewable():
-            api=api or _windows_redraw_api()
-            # wm frame is the actual decorated wrapper HWND, whereas winfo_id
-            # can refer to Tk's client child. Resolve its top-level ancestor.
-            try:
-                raw=str(window.tk.call("wm","frame",window._w))
-                try:hwnd=int(raw,0)
-                except ValueError:hwnd=int(raw)
-            except (AttributeError,ValueError,TypeError,tk.TclError):hwnd=int(window.winfo_id())
-            if not hwnd:hwnd=int(window.winfo_id())
-            hwnd=api.GetAncestor(hwnd,_GA_ROOT) or hwnd
-            if not api.IsWindow(hwnd) or not api.IsWindowVisible(hwnd):hwnd=None
-    except (AttributeError,OSError,TypeError,ValueError,tk.TclError):hwnd=None
-    if not hwnd:
+        if window.winfo_viewable():shield=(factory or _WindowsThemeShield.create)(window)
+    except Exception:shield=None
+    if shield is None:
         yield False;return
-
-    def resume():
-        if api.IsWindow(hwnd):
-            # WM_SETREDRAW(TRUE) restores WS_VISIBLE on a visible wrapper;
-            # use the documented full-child RedrawWindow flags, not ShowWindow.
-            try:api.SendMessageW(hwnd,_WM_SETREDRAW,1,0)
-            finally:api.RedrawWindow(hwnd,None,None,_RDW_ATOMIC)
     try:
-        # SendMessage returns zero even on success. Never interpret the
-        # return as a Boolean or accidentally omit restoration.
-        api.SendMessageW(hwnd,_WM_SETREDRAW,0,0)
-    except (AttributeError,OSError):
-        resume();yield False;return
-    try:yield True
-    finally:resume()
+        yield True
+        try:shield.finish_paint()
+        except Exception:pass
+    finally:shield.close()
 
 
 class DesktopLoginWindow(LoginWindow):
@@ -238,24 +305,18 @@ class BioSeqApp(ctk.CTk):
         except Exception:
             host.destroy()
             raise
-        # Layout is complete behind the outgoing host. On Windows, pause
-        # native redraw for only the already-prepared final host swap, then
-        # synchronously invalidate/paint all child windows after re-enabling.
         swapping=getattr(self,"_bioseq_batch_theme",False)
-        with _atomic_windows_reveal(self,swapping) as native_atomic:
-            host.lift()
-            self._host=host
-            self.current_frame=next_frame
-            self._current_user=user
-            self.configure(fg_color=theme_color('#e9eef2','surface'))
-            # Other platforms service native Expose events before unmapping
-            # outgoing controls; Windows does not pump events inside the guard.
-            if swapping and not native_atomic:self._flush_theme_reveal(previous_frame)
-            if previous is not None:
-                if retain_previous:previous.place_forget()
-                else:previous.destroy()
-            self.update_idletasks()
-        if native_atomic:self._flush_theme_reveal(previous_frame)
+        host.lift()
+        self._host=host
+        self.current_frame=next_frame
+        self._current_user=user
+        self.configure(fg_color=theme_color('#e9eef2','surface'))
+        if swapping:self._flush_theme_reveal(previous_frame)
+        if previous is not None:
+            if retain_previous:previous.place_forget()
+            else:previous.destroy()
+        self.update_idletasks()
+        if getattr(self,"_bioseq_native_shield",False):self._flush_theme_reveal(previous_frame)
         if getattr(self,"_bioseq_batch_theme",False) and getattr(next_frame,"_page_cache",None):
             self._bioseq_last_input=time.monotonic();schedule_theme_prewarm(next_frame)
 
@@ -351,12 +412,11 @@ class BioSeqApp(ctk.CTk):
             self.update_idletasks()
         except Exception:
             host.place_forget();raise
-        with _atomic_windows_reveal(self) as native_atomic:
-            host.lift();self._host=host;self.current_frame=frame
-            self.configure(fg_color=theme_color('#e9eef2','surface'))
-            if not native_atomic:self._flush_theme_reveal(previous_frame)
-            previous.place_forget();self.update_idletasks()
-        if native_atomic:self._flush_theme_reveal(previous_frame)
+        host.lift();self._host=host;self.current_frame=frame
+        self.configure(fg_color=theme_color('#e9eef2','surface'))
+        self._flush_theme_reveal(previous_frame)
+        previous.place_forget();self.update_idletasks()
+        if getattr(self,"_bioseq_native_shield",False):self._flush_theme_reveal(previous_frame)
         self._bioseq_last_input=time.monotonic();schedule_theme_prewarm(frame)
 
     def toggle_theme(self):
@@ -403,6 +463,8 @@ class BioSeqApp(ctk.CTk):
                 while widget is not None and widget is not self and widget is not old_host:widget=getattr(widget,"master",None)
                 if widget is old_host:suspended.append(cb);callbacks.remove(cb)
                 elif widget is self:root_callbacks.append(cb);callbacks.remove(cb)
+        shield_context=_atomic_windows_reveal(self)
+        self._bioseq_native_shield=shield_context.__enter__()
         try:
             self._freeze_theme_frame(frame)
             theme_toggle();changed=True
@@ -435,9 +497,15 @@ class BioSeqApp(ctk.CTk):
                     if alive:
                         if cb not in callbacks:callbacks.append(cb)
                         cb(theme_get_mode())
-            self._bioseq_batch_theme=False
-            self._bioseq_theme_target=None
-            self._transitioning=False
+            try:
+                if self._bioseq_native_shield:self._flush_theme_reveal(frame)
+            finally:
+                try:shield_context.__exit__(None,None,None)
+                finally:
+                    self._bioseq_native_shield=False
+                    self._bioseq_batch_theme=False
+                    self._bioseq_theme_target=None
+                    self._transitioning=False
 
     def clear_window(self):
         self._discard_theme_cache()
