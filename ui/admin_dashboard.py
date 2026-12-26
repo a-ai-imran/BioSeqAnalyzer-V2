@@ -1,4 +1,4 @@
-from ui.theme_mode import refresh_dashboard_if_visible, fast_rim_geometry, fast_donut_pixels, staged_page, color as theme_color, label as theme_label, get_mode as theme_get_mode, toggle as theme_toggle, register as theme_register
+from ui.theme_mode import pair_color, current_color, refresh_dashboard_if_visible, fast_rim_geometry, fast_donut_pixels, staged_page, color as theme_color, label as theme_label, get_mode as theme_get_mode, toggle as theme_toggle, register as theme_register
 import tkinter as tk
 from tkinter import messagebox, filedialog
 import csv
@@ -10,6 +10,7 @@ from core.auth import AuthManager
 from core.aligner import SequenceAligner, align_off_ui
 from ui.orf_table import render_orf_table
 from core.sequence import DNASequence, RNASequence
+from utils.file_handler import resolve_analysis_sequence, read_sequence_file, detect_sequence_type
 from utils.exporter import export_analysis_txt, export_analysis_csv, export_analysis_fasta, export_analysis_pdf, export_alignment_txt, export_alignment_csv
 import math
 import time
@@ -36,13 +37,13 @@ def glass_palette(index):
            ("#f0eaf8","#654d97"),("#f7eee1","#8a5a23"))
     dark=(("#263653","#a9c3ff"),("#203f46","#9ddce2"),
           ("#37314e","#d2baff"),("#40372a","#f1cf97"))
-    return (dark if theme_get_mode()=="Dark" else light)[index%4]
+    return tuple(pair_color(a,b) for a,b in zip(light[index%4],dark[index%4]))
 
 def glass_surface():
-    return "#1a283b" if theme_get_mode()=="Dark" else "#f8f9fd"
+    return pair_color("#f8f9fd","#1a283b")
 
 def glass_border():
-    return "#364966" if theme_get_mode()=="Dark" else "#dfe5f1"
+    return pair_color("#dfe5f1","#364966")
 
 
 def alignment_colors(status):
@@ -50,7 +51,7 @@ def alignment_colors(status):
            "Gap":("#fff4df","#8a5a23","#e5c992")}
     dark={"Match":("#163c35","#67dfb3","#387664"),"Mismatch":("#482b3a","#ff9eab","#96586a"),
           "Gap":("#453823","#ffc875","#967549")}
-    return (dark if theme_get_mode()=="Dark" else light)[status]
+    return tuple(pair_color(a,b) for a,b in zip(light[status],dark[status]))
 
 
 class GlowMetric(ctk.CTkFrame):
@@ -82,6 +83,13 @@ class GlowMetric(ctk.CTkFrame):
             if registry is not None:registry.add(self);break
             ancestor=getattr(ancestor,"master",None)
         self._bind_job=self.after_idle(self._bind_all_children)
+        self._bioseq_palette_refresh=self._refresh_palette
+
+    def _refresh_palette(self):
+        self._hide_hover()
+        self._rim=None;self._render_state=None
+        self.stroke.configure(bg=current_color(self._background))
+        self.stroke.itemconfigure(self._shape_id,fill=current_color(self._surface),outline=BORDER_SOFT)
 
     def _bind_all_children(self):
         self._bind_job=None
@@ -106,7 +114,7 @@ class GlowMetric(ctk.CTkFrame):
     @staticmethod
     def _rim_geometry(w,h,scale,background=None,surface=None):
         return GlowMetric._cached_rim_geometry(int(w),int(h),round(float(scale),3),
-            background or BG_MAIN,surface or BG_CARD,BORDER_SOFT)
+            current_color(background or BG_MAIN),current_color(surface or BG_CARD),BORDER_SOFT)
 
     @staticmethod
     @lru_cache(maxsize=48)
@@ -539,11 +547,11 @@ class AdminDashboard(ctk.CTkFrame):
         data_canvas=tk.Canvas(outer,bg=BG_MAIN,highlightthickness=0,bd=0,height=460)
         data_canvas.grid(row=2,column=0,columnspan=2,sticky="nsew",pady=(0,8))
         if isinstance(data_canvas,tk.Misc):
-            view_users=ctk.CTkButton(data_canvas,text="View All",width=68,height=25,corner_radius=6,
+            view_users=ctk.CTkButton(data_canvas,bg_color=BG_CARD,text="View All",width=68,height=25,corner_radius=6,
                 fg_color=glass_palette(0)[0],hover_color=glass_surface(),text_color=glass_palette(0)[1],font=(FONT_MAIN,10,"bold"),command=lambda:self._switch_tab("users",self.show_manage_users))
-            view_records=ctk.CTkButton(data_canvas,text="View records",width=96,height=26,corner_radius=8,
+            view_records=ctk.CTkButton(data_canvas,bg_color=BG_CARD,text="View records",width=96,height=26,corner_radius=8,
                 fg_color=glass_palette(0)[0],hover_color=glass_surface(),text_color=glass_palette(0)[1],font=(FONT_MAIN,10,"bold"),command=lambda:self._switch_tab("data",self.show_stored_data))
-            view_resets=ctk.CTkButton(data_canvas,text="View Requests",height=24,corner_radius=6,
+            view_resets=ctk.CTkButton(data_canvas,bg_color=BG_CARD,text="View Requests",height=24,corner_radius=6,
                 fg_color=glass_palette(0)[0],hover_color=glass_surface(),text_color=glass_palette(0)[1],font=(FONT_MAIN,10,"bold"),command=lambda:self._switch_tab("resets",self.show_reset_requests))
             users_win=data_canvas.create_window(0,0,window=view_users,anchor="ne")
             records_win=data_canvas.create_window(0,0,window=view_records,anchor="ne")
@@ -631,6 +639,11 @@ class AdminDashboard(ctk.CTkFrame):
                     except tk.TclError:pass
             data_canvas.bind("<Configure>",queue_data,add="+")
             data_canvas.bind("<Destroy>",cancel_data,add="+")
+            def recolor_data():
+                data_canvas.configure(bg=BG_MAIN)
+                last[0]=None;chart_image[0]=None
+                draw_data()
+            data_canvas._bioseq_palette_refresh=recolor_data
             queue_data()
 
     # -------- ADMIN ANALYSIS WORKSPACE --------
@@ -808,7 +821,7 @@ class AdminDashboard(ctk.CTkFrame):
 
     @staticmethod
     def _donut_pixels(counts,colors,size=168,samples=4):
-        return fast_donut_pixels(tuple(counts.items()),tuple(colors.items()),int(size),int(samples),theme_color('#ffffff','surface'))
+        return fast_donut_pixels(tuple(counts.items()),tuple((key,current_color(value)) for key,value in colors.items()),int(size),int(samples),theme_color('#ffffff','surface'))
 
     def _smooth_donut(self, parent, counts, colors, total, logical_size=168, center_label="BASES"):
         try:
@@ -822,8 +835,14 @@ class AdminDashboard(ctk.CTkFrame):
         photo=tk.PhotoImage(master=chart,data=self._donut_pixels(counts,colors,size,4),format="PPM")
         chart._bioseq_photo=photo  # keep reference for the lifetime of the canvas
         chart.create_image(size/2,size/2,image=photo)
-        chart.create_text(size/2,size*.42,text=f"{total:,}",font=(FONT_MAIN,16,"bold"),fill=TEXT_DARK)
-        chart.create_text(size/2,size*.62,text=center_label,font=(FONT_MAIN,8,"bold"),fill=TEXT_MUTED)
+        main_text=chart.create_text(size/2,size*.42,text=f"{total:,}",font=(FONT_MAIN,16,"bold"),fill=TEXT_DARK)
+        caption_text=chart.create_text(size/2,size*.62,text=center_label,font=(FONT_MAIN,8,"bold"),fill=TEXT_MUTED)
+        def recolor_chart():
+            chart.configure(bg=BG_CARD)
+            photo.configure(data=self._donut_pixels(counts,colors,size,4),format="PPM")
+            chart.itemconfigure(main_text,fill=TEXT_DARK)
+            chart.itemconfigure(caption_text,fill=TEXT_MUTED)
+        chart._bioseq_palette_refresh=recolor_chart
         return chart
 
     @staticmethod
@@ -969,8 +988,8 @@ class AdminDashboard(ctk.CTkFrame):
         header=ctk.CTkFrame(input_card,fg_color="transparent");header.pack(fill="x",padx=16,pady=(14,8))
         ctk.CTkLabel(header,text="Analyze DNA / RNA",font=(FONT_MAIN,17,"bold"),text_color=TEXT_DARK).pack(side="left")
         kind=ctk.StringVar(value="DNA")
-        ctk.CTkOptionMenu(header,variable=kind,values=["DNA","RNA"],width=112,fg_color=BLUE_PRIMARY,
-                          button_color=BLUE_HOVER).pack(side="right")
+        ctk.CTkOptionMenu(header,variable=kind,values=["Auto","DNA","RNA"],width=112,fg_color=BLUE_PRIMARY,
+                          button_color=BLUE_HOVER,command=lambda _value:update_live()).pack(side="right")
         title=ctk.CTkEntry(input_card,placeholder_text="Sequence name",height=34,border_color=glass_border(),fg_color=glass_surface(),text_color=TEXT_DARK,placeholder_text_color=TEXT_MUTED)
         title.pack(fill="x",padx=16,pady=(0,8))
         raw=ctk.CTkTextbox(input_card,height=94,fg_color=theme_color('#f5f6fc', 'surface'),border_width=1,border_color=BORDER_SOFT,font=("Consolas",13))
@@ -980,9 +999,13 @@ class AdminDashboard(ctk.CTkFrame):
         live.pack(side="right",padx=4)
         def update_live(event=None):
             seq="".join(raw.get("1.0","end").upper().split())
-            alphabet=set("ACGT") if kind.get()=="DNA" else set("ACGU")
-            valid=bool(seq) and set(seq)<=alphabet and len(seq)<=100000
-            suffix=" · Ready" if valid else " · Check sequence" if seq else ""
+            try:
+                _,_,changed=resolve_analysis_sequence(seq,kind.get())
+                suffix=" · Convert on analyze" if changed else " · Ready"
+                valid=True
+            except ValueError:
+                suffix=" · Choose type" if seq and set(seq)<=set("ACGTU") and len(seq)<=100000 else " · Check sequence" if seq else ""
+                valid=False
             live.configure(text=f"{len(seq):,} nucleotides"+suffix,
                            text_color=TEXT_MUTED if not seq or valid else theme_color('#dc2626','text'))
         raw.bind("<KeyRelease>",update_live,add="+");raw.bind("<FocusOut>",update_live,add="+")
@@ -1007,23 +1030,20 @@ class AdminDashboard(ctk.CTkFrame):
             path=filedialog.askopenfilename(parent=self,filetypes=[("Sequence files","*.txt *.fa *.fasta *.csv")])
             if not path:return
             try:
-                text=Path(path).read_text(encoding="utf-8-sig")
-                if Path(path).suffix.lower()==".csv":
-                    rows=list(csv.DictReader(text.splitlines()))
-                    if len(rows)!=1:raise ValueError("CSV must have one sequence record.")
-                    text=next((v for k,v in rows[0].items() if k.strip().lower() in ("sequence","seq","dna","rna")),None)
-                    if text is None:raise ValueError("CSV needs a sequence column.")
-                else:
-                    if sum(x.strip().startswith(">") for x in text.splitlines())>1:raise ValueError("Load one FASTA record at a time.")
-                    text="".join(x for x in text.splitlines() if not x.strip().startswith(">"))
-                seq=self._normalized_sequence(text)
-                if "U" in seq:kind.set("RNA")
-                elif "T" in seq:kind.set("DNA")
+                ok,message,seq=read_sequence_file(path,allow_mixed=True)
+                if not ok:raise ValueError(message)
+                detected=detect_sequence_type(seq)
+                kind.set(detected if detected in ("DNA","RNA") else "Auto")
                 raw.delete("1.0","end");raw.insert("1.0",seq);update_live()
             except Exception as e:messagebox.showerror("Import failed",str(e))
         def run():
             try:
-                typ=kind.get();seq=self._normalized_sequence(raw.get("1.0","end"),typ)
+                seq,typ,changed=resolve_analysis_sequence(raw.get("1.0","end"),kind.get())
+                if changed:
+                    old,new=("U","T") if typ=="DNA" else ("T","U")
+                    if not messagebox.askyesno("Confirm conversion",f"Analyze as {typ} by replacing {changed:,} {old} with {new}? The input and saved result will use the converted sequence.",parent=self):
+                        return
+                    raw.delete("1.0","end");raw.insert("1.0",seq);update_live()
                 dna=seq.replace("U","T");rna=seq.replace("T","U")
                 gc=100*(seq.count("G")+seq.count("C"))/len(seq)
                 rev=DNASequence(dna).reverse_complement()
@@ -1321,6 +1341,11 @@ class AdminDashboard(ctk.CTkFrame):
             prev_button.configure(state="normal" if page[0]>0 else "disabled")
             next_button.configure(state="normal" if page[0]+1<pages else "disabled")
             draw_map()
+        def recolor_matching():
+            map_canvas.configure(bg=BG_CARD);viewport.configure(bg=BG_CARD)
+            map_key[0]=None;visual_key[0]=None
+            display()
+        viewport._bioseq_palette_refresh=recolor_matching
         def queued_display():
             queued[0]=None;display()
         def queue_display(event=None):
