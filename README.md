@@ -5,13 +5,22 @@
 An offline Python desktop application for introductory DNA/RNA analysis, global sequence alignment and a SQLite-backed user/admin workflow. It is an academic tool, not a validated clinical or research pipeline.
 
 ## Application preview
-Native Linux desktop screenshots below show fictional sample records and demonstration sequences, not mockups. Window appearance may differ slightly on other operating systems.
+Login screenshots were captured from the native Windows desktop application; the other screenshots are native Linux desktop captures. All use fictional sample records or demonstration sequences, not mockups. Window appearance may differ slightly across operating systems.
 
-| Light mode | Dark mode |
+| Windows Login — Light mode | Windows Login — Dark mode |
 | --- | --- |
-| ![Login screen in Light mode](assets/screenshots/current-login-light.png) | ![Login screen in Dark mode](assets/screenshots/current-login-dark.png) |
+| ![Login screen in Light mode](assets/screenshots/current-login-windows-light.png) | ![Login screen in Dark mode](assets/screenshots/current-login-windows-dark.png) |
+
+| Admin dashboard — Light mode | Admin dashboard — Dark mode |
+| --- | --- |
 | ![Admin dashboard in Light mode](assets/screenshots/current-admin-dashboard-light.png) | ![Admin dashboard in Dark mode](assets/screenshots/current-admin-dashboard-dark.png) |
+
+| Admin sequence analysis, DNA selected — Light mode | Admin sequence analysis, DNA selected — Dark mode |
+| --- | --- |
 | ![Admin sequence analysis with DNA input type selected, Light mode](assets/screenshots/current-admin-analysis-light.png) | ![Admin sequence analysis with DNA input type selected, Dark mode](assets/screenshots/current-admin-analysis-dark.png) |
+
+| User Upload File tab — Light mode | User Upload File tab — Dark mode |
+| --- | --- |
 | ![User Upload File tab and input type selector, Light mode](assets/screenshots/current-user-upload-light.png) | ![User Upload File tab and input type selector, Dark mode](assets/screenshots/current-user-upload-dark.png) |
 
 | Clean Paste Text tab with RNA selected | RNA sequence analysis result |
